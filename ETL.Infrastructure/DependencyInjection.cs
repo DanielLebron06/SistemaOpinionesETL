@@ -15,16 +15,17 @@ public static class DependencyInjection
     /// con "Habilitado" en appsettings.json, sin tocar el código del orquestador.
     /// </summary>
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuracion,
-        bool soloDimensiones = false)
+        bool cargaDataWarehouse = false)
     {
         services.AddOptions<StagingOptions>()
             .Bind(configuracion.GetSection(StagingOptions.Seccion))
             .ValidateDataAnnotations()
             .ValidateOnStart();
 
-        if (soloDimensiones)
+        if (cargaDataWarehouse)
         {
             services.AddSingleton<IDimensionLoader, SqlDimensionLoader>();
+            services.AddSingleton<IFactLoader, SqlFactLoader>();
             return services;
         }
 

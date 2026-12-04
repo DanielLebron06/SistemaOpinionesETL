@@ -184,3 +184,197 @@ BEGIN
     ORDER BY Dimension;
 END;
 GO
+
+-- =====================================================================
+-- Tabla de hechos: una fila por opinión (grano = opinión individual).
+-- =====================================================================
+
+-- Miembro "desconocido" para las opiniones sin cliente identificado
+-- (comentarios sociales anónimos). La carga dimensional no lo modifica.
+IF NOT EXISTS (SELECT 1 FROM dw.Dim_Cliente WHERE ClienteKey = 0)
+BEGIN
+    SET IDENTITY_INSERT dw.Dim_Cliente ON;
+    INSERT dw.Dim_Cliente (ClienteKey, IdCliente, Nombre) VALUES (0, 'N/D', N'Cliente no identificado');
+    SET IDENTITY_INSERT dw.Dim_Cliente OFF;
+END;
+
+IF OBJECT_ID('dw.Fact_Opiniones', 'U') IS NULL
+    CREATE TABLE dw.Fact_Opiniones (
+        OpinionKey BIGINT IDENTITY PRIMARY KEY,
+        FuenteKey INT NOT NULL REFERENCES dw.Dim_Fuente (FuenteKey),
+        IdOrigen VARCHAR(50) NOT NULL, -- dimensión degenerada: id de la opinión en su fuente
+        ClienteKey INT NOT NULL REFERENCES dw.Dim_Cliente (ClienteKey),
+        ProductoKey INT NOT NULL REFERENCES dw.Dim_Producto (ProductoKey),
+        TiempoKey INT NOT NULL REFERENCES dw.Dim_Tiempo (TiempoKey),
+        TipoFeedbackKey INT NOT NULL REFERENCES dw.Dim_TipoFeedback (TipoFeedbackKey),
+        Puntaje TINYINT NULL CHECK (Puntaje BETWEEN 1 AND 5), -- medida; NULL si la fuente no la informa
+        FechaCargaUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        FechaActualizacionUtc DATETIME2 NULL,
+        CONSTRAINT UQ_Fact_Opiniones_Origen UNIQUE (FuenteKey, IdOrigen)
+    );
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Fact_Opiniones_Tiempo')
+    CREATE INDEX IX_Fact_Opiniones_Tiempo ON dw.Fact_Opiniones (TiempoKey) INCLUDE (Puntaje);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Fact_Opiniones_Producto')
+    CREATE INDEX IX_Fact_Opiniones_Producto ON dw.Fact_Opiniones (ProductoKey) INCLUDE (Puntaje);
+
+IF OBJECT_ID('dw.ControlCargaHechos', 'U') IS NULL
+    CREATE TABLE dw.ControlCargaHechos (
+        IdEjecucion BIGINT IDENTITY PRIMARY KEY,
+        InicioUtc DATETIME2 NOT NULL,
+        FinUtc DATETIME2 NOT NULL,
+        FilasStaging INT NOT NULL,
+        Duplicadas INT NOT NULL,
+        Rechazadas INT NOT NULL,
+        SinCambios INT NOT NULL,
+        Insertadas INT NOT NULL,
+        Actualizadas INT NOT NULL,
+        TotalFact INT NOT NULL
+    );
+
+IF OBJECT_ID('dw.RechazosCargaHechos', 'U') IS NULL
+    CREATE TABLE dw.RechazosCargaHechos (
+        IdEjecucion BIGINT NOT NULL REFERENCES dw.ControlCargaHechos (IdEjecucion),
+        TipoFuente VARCHAR(20) NOT NULL,
+        NombreFuente VARCHAR(50) NOT NULL,
+        IdOrigen VARCHAR(50) NOT NULL,
+        Motivo VARCHAR(60) NOT NULL,
+        PRIMARY KEY (IdEjecucion, TipoFuente, NombreFuente, IdOrigen)
+    );
+GO
+
+-- Misma regla que CsvLineParser.NormalizarId: quita el prefijo ("C019" -> "19", "P003" -> "3").
+CREATE OR ALTER FUNCTION dw.NormalizarId (@Valor VARCHAR(50), @Prefijo CHAR(1))
+RETURNS VARCHAR(20)
+WITH SCHEMABINDING
+AS
+BEGIN
+    DECLARE @Limpio VARCHAR(50) = NULLIF(TRIM(@Valor), '');
+    IF LEN(@Limpio) > 1 AND UPPER(LEFT(@Limpio, 1)) = UPPER(@Prefijo)
+        SET @Limpio = TRIM(SUBSTRING(@Limpio, 2, 50));
+    RETURN COALESCE(CONVERT(VARCHAR(20), TRY_CONVERT(INT, @Limpio)), CONVERT(VARCHAR(20), @Limpio));
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dw.CargarHechos
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @InicioUtc DATETIME2 = SYSUTCDATETIME();
+    DECLARE @IdEjecucion BIGINT, @ResultadoBloqueo INT;
+    DECLARE @FilasStaging INT, @Duplicadas INT, @Rechazadas INT, @Candidatas INT;
+    DECLARE @Cambios TABLE (Operacion VARCHAR(10));
+
+    BEGIN TRY
+        BEGIN TRANSACTION;
+
+        EXEC @ResultadoBloqueo = sys.sp_getapplock
+            @Resource = 'dw.CargarHechos', @LockMode = 'Exclusive',
+            @LockOwner = 'Transaction', @LockTimeout = 30000;
+        IF @ResultadoBloqueo < 0
+            THROW 50011, 'No se pudo obtener el bloqueo de la carga de hechos.', 1;
+
+        IF NOT EXISTS (SELECT 1 FROM dw.Dim_Producto) OR NOT EXISTS (SELECT 1 FROM dw.Dim_Tiempo)
+            THROW 50012, 'Las dimensiones están vacías. Ejecute dw.CargarDimensiones antes de cargar los hechos.', 1;
+
+        -- 1. Solo las columnas que necesita el hecho (el texto del comentario no se copia),
+        --    con los identificadores normalizados ("C019" -> "19", "P003" -> "3").
+        SELECT IdStaging, TRIM(TipoFuente) AS TipoFuente, TRIM(NombreFuente) AS NombreFuente,
+               TRIM(IdOrigen) AS IdOrigen,
+               COALESCE(NULLIF(TRIM(Canal), ''), 'Sin canal') AS Canal,
+               CONVERT(date, Fecha) AS Fecha,
+               CASE
+                   WHEN UPPER(TRIM(Clasificacion)) IN ('POSITIVO', 'POSITIVA') THEN 'Positivo'
+                   WHEN UPPER(TRIM(Clasificacion)) IN ('NEGATIVO', 'NEGATIVA') THEN 'Negativo'
+                   WHEN UPPER(TRIM(Clasificacion)) IN ('NEUTRAL', 'NEUTRO', 'NEUTRA') THEN 'Neutral'
+                   ELSE COALESCE(NULLIF(TRIM(Clasificacion), ''), 'Sin clasificar')
+               END AS TipoFeedback,
+               Puntaje,
+               dw.NormalizarId(IdCliente, 'C') AS IdCliente,
+               dw.NormalizarId(IdProducto, 'P') AS IdProducto,
+               ROW_NUMBER() OVER (PARTITION BY TRIM(TipoFuente), TRIM(NombreFuente), TRIM(IdOrigen)
+                                  ORDER BY FechaExtraccionUtc DESC, IdStaging DESC) AS Version
+        INTO #Staging
+        FROM stg.Opiniones WITH (HOLDLOCK);
+
+        SET @FilasStaging = @@ROWCOUNT;
+        IF @FilasStaging = 0
+            THROW 50013, 'stg.Opiniones está vacía. Ejecute la extracción antes de cargar los hechos.', 1;
+
+        -- 2. Si la misma opinión se extrajo más de una vez, se conserva solo la versión más reciente.
+        DELETE FROM #Staging WHERE Version > 1;
+        SET @Duplicadas = @@ROWCOUNT;
+
+        -- 3. Búsqueda de claves sustitutas en las dimensiones.
+        SELECT s.TipoFuente, s.NombreFuente, s.IdOrigen, s.Puntaje,
+               f.FuenteKey,
+               CASE WHEN s.IdCliente IS NULL THEN 0 ELSE c.ClienteKey END AS ClienteKey,
+               p.ProductoKey, t.TiempoKey, tf.TipoFeedbackKey,
+               CASE
+                   WHEN f.FuenteKey IS NULL THEN 'Fuente no existe en Dim_Fuente'
+                   WHEN s.Fecha IS NULL THEN 'Fecha nula'
+                   WHEN t.TiempoKey IS NULL THEN 'Fecha no existe en Dim_Tiempo'
+                   WHEN p.ProductoKey IS NULL THEN 'Producto no existe en Dim_Producto'
+                   WHEN s.IdCliente IS NOT NULL AND c.ClienteKey IS NULL THEN 'Cliente no existe en Dim_Cliente'
+                   WHEN tf.TipoFeedbackKey IS NULL THEN 'Tipo de feedback no existe'
+                   WHEN s.Puntaje IS NOT NULL AND s.Puntaje NOT BETWEEN 1 AND 5 THEN 'Puntaje fuera de rango (1-5)'
+               END AS Motivo
+        INTO #Candidatas
+        FROM #Staging AS s
+        LEFT JOIN dw.Dim_Fuente AS f
+            ON f.TipoFuente = s.TipoFuente AND f.NombreFuente = s.NombreFuente AND f.Canal = s.Canal
+        LEFT JOIN dw.Dim_Cliente AS c ON c.IdCliente = s.IdCliente
+        LEFT JOIN dw.Dim_Producto AS p ON p.IdProducto = s.IdProducto
+        LEFT JOIN dw.Dim_Tiempo AS t ON t.Fecha = s.Fecha
+        LEFT JOIN dw.Dim_TipoFeedback AS tf ON tf.NombreTipo = s.TipoFeedback;
+
+        SET @Candidatas = @@ROWCOUNT;
+        SELECT @Rechazadas = COUNT(*) FROM #Candidatas WHERE Motivo IS NOT NULL;
+
+        -- 4. Solo se escriben las opiniones nuevas o las que cambiaron; las idénticas se omiten.
+        MERGE dw.Fact_Opiniones AS h
+        USING (SELECT * FROM #Candidatas WHERE Motivo IS NULL) AS o
+            ON h.FuenteKey = o.FuenteKey AND h.IdOrigen = o.IdOrigen
+        WHEN MATCHED AND EXISTS (
+                SELECT h.ClienteKey, h.ProductoKey, h.TiempoKey, h.TipoFeedbackKey, h.Puntaje
+                EXCEPT
+                SELECT o.ClienteKey, o.ProductoKey, o.TiempoKey, o.TipoFeedbackKey, o.Puntaje) THEN
+            UPDATE SET ClienteKey = o.ClienteKey, ProductoKey = o.ProductoKey, TiempoKey = o.TiempoKey,
+                       TipoFeedbackKey = o.TipoFeedbackKey, Puntaje = o.Puntaje,
+                       FechaActualizacionUtc = SYSUTCDATETIME()
+        WHEN NOT MATCHED BY TARGET THEN
+            INSERT (FuenteKey, IdOrigen, ClienteKey, ProductoKey, TiempoKey, TipoFeedbackKey, Puntaje)
+            VALUES (o.FuenteKey, o.IdOrigen, o.ClienteKey, o.ProductoKey, o.TiempoKey, o.TipoFeedbackKey, o.Puntaje)
+        OUTPUT $action INTO @Cambios;
+
+        -- 5. Bitácora de la ejecución y detalle de los rechazos.
+        INSERT dw.ControlCargaHechos (InicioUtc, FinUtc, FilasStaging, Duplicadas, Rechazadas,
+                                      SinCambios, Insertadas, Actualizadas, TotalFact)
+        SELECT @InicioUtc, SYSUTCDATETIME(), @FilasStaging, @Duplicadas, @Rechazadas,
+               @Candidatas - @Rechazadas - COUNT(*),
+               COALESCE(SUM(IIF(Operacion = 'INSERT', 1, 0)), 0),
+               COALESCE(SUM(IIF(Operacion = 'UPDATE', 1, 0)), 0),
+               (SELECT COUNT(*) FROM dw.Fact_Opiniones)
+        FROM @Cambios;
+        SET @IdEjecucion = CONVERT(bigint, SCOPE_IDENTITY());
+
+        INSERT dw.RechazosCargaHechos (IdEjecucion, TipoFuente, NombreFuente, IdOrigen, Motivo)
+        SELECT @IdEjecucion, TipoFuente, NombreFuente, IdOrigen, Motivo
+        FROM #Candidatas
+        WHERE Motivo IS NOT NULL;
+
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        IF XACT_STATE() <> 0
+            ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+
+    SELECT IdEjecucion, FilasStaging, Duplicadas, Rechazadas, SinCambios, Insertadas, Actualizadas, TotalFact
+    FROM dw.ControlCargaHechos
+    WHERE IdEjecucion = @IdEjecucion;
+END;
+GO

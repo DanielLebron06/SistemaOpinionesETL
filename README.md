@@ -85,6 +85,26 @@ Las dos bases deben estar en la misma instancia. El modo de dimensiones trabaja 
 
 La operación conserva las claves sustitutas y actualiza los atributos de clientes y productos en su fila existente (SCD tipo 1). Una transacción confirma las cinco dimensiones y la bitácora como una unidad. Si los insumos siguen iguales, repetir el comando registra cero inserciones y cero actualizaciones. El Worker registra los conteos por dimensión en `ETL.Worker/logs/etl-dimensiones-AAAAMMDD.log`.
 
+## Carga de hechos del Data Warehouse
+
+Con las dimensiones cargadas, `dw.Fact_Opiniones` guarda una fila por opinión (grano: opinión individual) con las claves `FuenteKey`, `ClienteKey`, `ProductoKey`, `TiempoKey` y `TipoFeedbackKey`, el identificador de origen (`IdOrigen`, dimensión degenerada) y la medida `Puntaje`.
+
+```powershell
+sqlcmd -S "(localdb)\MSSQLLocalDB" -E -b -i database/dw_script.sql
+dotnet run --project ETL.Worker -- --Etl:CargaDataWarehouse=true
+sqlcmd -S "(localdb)\MSSQLLocalDB" -E -b -i database/dw_validacion_hechos.sql
+```
+
+`Etl:CargaDataWarehouse` carga las dimensiones y después los hechos; `Etl:SoloHechos` carga solo los hechos. El procedimiento `dw.CargarHechos` garantiza que solo se cargue lo necesario:
+
+1. Copia de staging solo las columnas que usa el hecho (el texto del comentario no se lleva al DW) y normaliza los identificadores (`C019` → `19`).
+2. Si una opinión aparece varias veces en staging, conserva solo la versión extraída más reciente.
+3. Busca las claves sustitutas. Las opiniones sin cliente (comentarios sociales anónimos) usan el miembro `ClienteKey = 0` («Cliente no identificado»). Las filas sin fuente, fecha o producto válidos, o con puntaje fuera de 1–5, se rechazan y se registran con su motivo en `dw.RechazosCargaHechos`.
+4. `MERGE` sobre la clave de negocio (`FuenteKey`, `IdOrigen`): inserta las opiniones nuevas, actualiza las que cambiaron y omite las idénticas. Repetir la carga no genera duplicados.
+5. Registra duplicadas, rechazadas, sin cambios, insertadas y actualizadas en `dw.ControlCargaHechos`; el Worker escribe el mismo resumen en `ETL.Worker/logs/etl-hechos-AAAAMMDD.log`.
+
+`database/dw_prueba_hechos.sql` comprueba estos filtros dentro de una transacción que se revierte al final.
+
 ---
 
 ## 📸 Evidencias de la actividad anterior (Carga de la BD transaccional)
