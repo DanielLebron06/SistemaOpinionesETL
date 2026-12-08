@@ -13,6 +13,7 @@
     <Project Path="ETL.Infrastructure/ETL.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/4. Presentation/">
+    <Project Path="ETL.Dashboard/ETL.Dashboard.csproj" />
     <Project Path="ETL.Worker/ETL.Worker.csproj" />
     <Project Path="ETL.Api/ETL.Api.csproj" />
   </Folder>

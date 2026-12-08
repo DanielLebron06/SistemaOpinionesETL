@@ -105,6 +105,17 @@ sqlcmd -S "(localdb)\MSSQLLocalDB" -E -b -i database/dw_validacion_hechos.sql
 
 `database/dw_prueba_hechos.sql` comprueba estos filtros dentro de una transacción que se revierte al final.
 
+## Tablero de indicadores de satisfacción
+
+`ETL.Dashboard` (ASP.NET Core 8 + Chart.js) muestra los indicadores del Data Warehouse: total de opiniones, % de satisfacción (positivas ÷ clasificadas), puntaje promedio, clasificación, opiniones por fuente y canal, tendencia mensual, satisfacción por categoría y los productos con más reseñas. Se puede filtrar por fuente, categoría y año.
+
+```powershell
+sqlcmd -S "(localdb)\MSSQLLocalDB" -E -b -i database/dw_vistas_dashboard.sql
+dotnet run --project ETL.Dashboard
+```
+
+Abrir http://localhost:5090. La vista `dw.vw_Opiniones` une el hecho con sus dimensiones; `GET /api/indicadores?fuente=&categoria=&anio=` devuelve todos los indicadores en JSON.
+
 ---
 
 ## 📸 Evidencias de la actividad anterior (Carga de la BD transaccional)

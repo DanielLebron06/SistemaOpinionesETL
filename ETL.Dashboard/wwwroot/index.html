@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tablero de Opiniones de Clientes</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<main class="viz-root">
+  <header class="encabezado">
+    <div>
+      <h1>Tablero de Opiniones de Clientes</h1>
+      <p class="sub">Indicadores de satisfacción calculados sobre el Data Warehouse <code>SistemaOpinionesAnalitica</code> (vista <code>dw.vw_Opiniones</code>).</p>
+    </div>
+    <form id="filtros" class="filtros">
+      <label>Fuente <select name="fuente"><option value="">Todas</option></select></label>
+      <label>Categoría <select name="categoria"><option value="">Todas</option></select></label>
+      <label>Año <select name="anio"><option value="">Todos</option></select></label>
+    </form>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><span class="valor" id="kpi-total">–</span><span class="etiqueta">Opiniones procesadas</span></div>
+    <div class="kpi"><span class="valor" id="kpi-satisfaccion">–</span><span class="etiqueta">% de satisfacción</span><span class="nota" id="kpi-clasificadas"></span></div>
+    <div class="kpi"><span class="valor" id="kpi-puntaje">–</span><span class="etiqueta">Puntaje promedio (1 a 5)</span></div>
+    <div class="kpi"><span class="valor" id="kpi-clientes">–</span><span class="etiqueta">Clientes que opinaron</span></div>
+    <div class="kpi"><span class="valor" id="kpi-productos">–</span><span class="etiqueta">Productos evaluados</span></div>
+  </section>
+
+  <h2>Tablero de Satisfacción</h2>
+  <section class="rejilla">
+    <article class="tarjeta">
+      <h3>Clasificación de las opiniones</h3>
+      <div class="lienzo"><canvas id="g-clasificacion"></canvas></div>
+    </article>
+    <article class="tarjeta">
+      <h3>Opiniones por fuente y canal</h3>
+      <div class="lienzo"><canvas id="g-canal"></canvas></div>
+    </article>
+    <article class="tarjeta">
+      <h3>Opiniones por mes</h3>
+      <div class="lienzo"><canvas id="g-mes"></canvas></div>
+    </article>
+    <article class="tarjeta">
+      <h3>Tendencia del % de satisfacción por mes</h3>
+      <div class="lienzo"><canvas id="g-tendencia"></canvas></div>
+    </article>
+  </section>
+
+  <h2>Tablero de Productos</h2>
+  <section class="rejilla">
+    <article class="tarjeta">
+      <h3>Opiniones por categoría de producto</h3>
+      <div class="lienzo"><canvas id="g-categoria"></canvas></div>
+    </article>
+    <article class="tarjeta">
+      <h3>% de satisfacción por categoría</h3>
+      <div class="lienzo"><canvas id="g-cat-satisfaccion"></canvas></div>
+    </article>
+    <article class="tarjeta">
+      <h3>Distribución del puntaje</h3>
+      <div class="lienzo"><canvas id="g-puntaje"></canvas></div>
+    </article>
+    <article class="tarjeta">
+      <h3>Top 10 productos con más reseñas</h3>
+      <table class="tabla">
+        <thead><tr><th>Producto</th><th>Reseñas</th><th>Positivas</th><th>Negativas</th><th>% satisf.</th><th>Puntaje</th></tr></thead>
+        <tbody id="t-productos"></tbody>
+      </table>
+    </article>
+  </section>
+
+  <p class="pie">% de satisfacción = opiniones positivas ÷ opiniones clasificadas. Los comentarios de la API llegan sin clasificación ni puntaje y no cuentan en esos dos indicadores.</p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
