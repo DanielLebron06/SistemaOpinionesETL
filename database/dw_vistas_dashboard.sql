@@ -21,6 +21,7 @@ SELECT
     t.Anio,
     t.Trimestre,
     t.Mes,
+    CONVERT(CHAR(7), t.Fecha, 120) AS Periodo, -- 'AAAA-MM', eje de los gráficos mensuales
     tf.NombreTipo AS Clasificacion,
     f.Puntaje,
     -- 1 si la opinión tiene clasificación (las de la API llegan sin clasificar)
